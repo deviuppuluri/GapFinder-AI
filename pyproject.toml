@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gapfinder-ai"
+version = "1.0.0"
+description = "AI-Powered Diagnostic Study Assistant"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "fastapi==0.115.0",
+    "uvicorn[standard]==0.32.0",
+    "python-multipart==0.0.12",
+    "pydantic==2.8.2",
+    "pydantic-settings==2.5.0",
+    "sqlalchemy==2.0.34",
+    "chromadb==1.0.15",
+    "pypdf==5.1.0",
+    "python-dotenv==1.0.1",
+    "langchain==0.3.20",
+    "langchain-google-genai==2.0.10",
+    "langchain-community==0.3.20",
+]
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+include = ["*"]

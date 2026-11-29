@@ -305,3 +305,5 @@ async def take_quiz(
     body: dict = Body(default=None),
     db: Session = Depends(get_db)
 ):
+    """Generate diagnostic quiz and evaluate answers"""
+    try:

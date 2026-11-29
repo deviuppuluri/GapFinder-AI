@@ -7,6 +7,6 @@ sqlalchemy==2.0.34
 chromadb==1.0.15
 pypdf==5.1.0
 python-dotenv==1.0.1
-langchain==0.3.20
+langchain>=0.3.21
 langchain-google-genai==2.0.10
-langchain-community==0.3.20
+langchain-community>=0.3.21

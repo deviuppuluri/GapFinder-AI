@@ -1,0 +1,1 @@
+Data Structures is a fundamental topic in computer science. It covers arrays, linked lists, stacks, queues, trees, graphs, and hash tables. Arrays are contiguous memory locations. Linked lists are nodes with pointers. Stacks follow LIFO. Queues follow FIFO. Trees have hierarchical structure. Graphs have nodes and edges. Hash tables use hash functions for O(1) lookup.

@@ -34,6 +34,7 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 # Database initialization
 init_db()
 
+
 def get_db():
     db = SessionLocal()
     try:
@@ -41,14 +42,14 @@ def get_db():
     finally:
         db.close()
 
+
 class LoginRequest(BaseModel):
     email: str
     password: str
 
+
 @app.get("/", response_class=HTMLResponse)
 async def root():
-    if os.path.exists("static/index.html"):
-        return FileResponse("static/index.html")
     return """
     <!DOCTYPE html>
     <html>
@@ -133,16 +134,16 @@ async def root():
     </head>
     <body>
         <div class="login-card">
-            <h1>🎓 GapFinder AI</h1>
+            <h1>GapFinder AI</h1>
             <p>AI-Powered Diagnostic Study Assistant</p>
             <form id="loginForm">
                 <div class="form-group">
                     <label for="email">Email</label>
-                    <input type="email" id="email" name="email" required placeholder="student@demo.com">
+                    <input type="email" id="email" name="email" required value="student@demo.com">
                 </div>
                 <div class="form-group">
                     <label for="password">Password</label>
-                    <input type="password" id="password" name="password" required placeholder="demo123">
+                    <input type="password" id="password" name="password" required value="demo123">
                 </div>
                 <button type="submit" class="btn">Login</button>
             </form>
@@ -179,11 +180,13 @@ async def root():
     </html>
     """
 
+
 @app.get("/dashboard", response_class=HTMLResponse)
 async def dashboard():
     if os.path.exists("static/index.html"):
         return FileResponse("static/index.html")
     return HTMLResponse("<h1>Dashboard</h1><p>Frontend static/index.html not found.</p>")
+
 
 @app.post("/api/login")
 async def login(payload: LoginRequest):
@@ -215,6 +218,7 @@ async def login(payload: LoginRequest):
     finally:
         db.close()
 
+
 @app.get("/api/user/{user_id}")
 async def get_user(user_id: int, db: Session = Depends(get_db)):
     """Get user profile"""
@@ -226,6 +230,7 @@ async def get_user(user_id: int, db: Session = Depends(get_db)):
         "email": user.email,
         "name": user.name
     }}
+
 
 @app.post("/api/documents")
 async def upload_document(
@@ -270,6 +275,7 @@ async def upload_document(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @app.get("/api/documents/{user_id}")
 async def get_documents(user_id: int, db: Session = Depends(get_db)):
     """Get all documents for a user"""
@@ -282,6 +288,7 @@ async def get_documents(user_id: int, db: Session = Depends(get_db)):
             "upload_date": d.upload_date.isoformat()
         } for d in docs
     ]}
+
 
 @app.get("/api/topics/{user_id}")
 async def get_topics(user_id: int, db: Session = Depends(get_db)):
@@ -298,6 +305,7 @@ async def get_topics(user_id: int, db: Session = Depends(get_db)):
         } for t in topics
     ]}
 
+
 @app.post("/api/quiz/{user_id}/{topic_id}")
 async def take_quiz(
     user_id: int,
@@ -307,3 +315,233 @@ async def take_quiz(
 ):
     """Generate diagnostic quiz and evaluate answers"""
     try:
+        topic = db.query(Topic).filter(Topic.id == topic_id, Topic.user_id == user_id).first()
+        if not topic:
+            raise HTTPException(status_code=404, detail="Topic not found")
+
+        quiz_data = generate_diagnostic_quiz(topic.name, user_id)
+
+        evaluation = None
+        answers = {}
+        if body:
+            answers = body.get("answers", {}) if isinstance(body.get("answers"), dict) else {}
+            user_answer = answers.get("answer", "")
+            if user_answer:
+                evaluation = evaluate_answer(
+                    question=quiz_data["questions"] if quiz_data.get("questions") else {},
+                    user_answer=user_answer,
+                    retrieved_context=quiz_data.get("retrieved_context", ""),
+                    quiz_type=quiz_data.get("quiz_type", "mcq")
+                )
+
+        attempt = QuizAttempt(
+            user_id=user_id,
+            topic_id=topic_id,
+            quiz_data=quiz_data,
+            user_answers=answers,
+            evaluation=evaluation,
+            score=evaluation["score"] if evaluation else None,
+            attempted_at=datetime.now()
+        )
+        db.add(attempt)
+        db.commit()
+        db.refresh(attempt)
+
+        if evaluation:
+            total_attempts = topic.quiz_attempts_count + 1
+            correct = topic.correct_answers + (1 if evaluation["score"] > 0 else 0)
+            topic.accuracy = (correct / total_attempts) if total_attempts > 0 else 0
+            topic.correct_answers = correct
+            topic.quiz_attempts_count = total_attempts
+            topic.status = classify_topic_gap(
+                correct, total_attempts, topic.exam_frequency
+            )["status"]
+
+        db.commit()
+
+        return {
+            "success": True,
+            "quiz": quiz_data,
+            "evaluation": evaluation,
+            "attempt_id": attempt.id
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/gap-report/{user_id}")
+async def get_gap_report(user_id: int, db: Session = Depends(get_db)):
+    """Get comprehensive gap report with weak/medium/strong topics"""
+    topics = db.query(Topic).filter(Topic.user_id == user_id).all()
+
+    weak_topics = []
+    medium_topics = []
+    strong_topics = []
+
+    for topic in topics:
+        classification = classify_topic_gap(
+            topic.correct_answers if topic.correct_answers else 0,
+            topic.quiz_attempts_count if topic.quiz_attempts_count else 0,
+            topic.exam_frequency
+        )
+
+        topic_data = {
+            "id": topic.id,
+            "name": topic.name,
+            "subtopics": topic.subtopics,
+            "accuracy": classification["accuracy_pct"],
+            "status": classification["status"],
+            "badge_color": classification["badge_color"],
+            "exam_frequency": topic.exam_frequency,
+            "quiz_attempts_count": topic.quiz_attempts_count,
+            "correct_answers": topic.correct_answers
+        }
+
+        if classification["status"] == "Weak":
+            weak_topics.append(topic_data)
+        elif classification["status"] == "Medium":
+            medium_topics.append(topic_data)
+        else:
+            strong_topics.append(topic_data)
+
+    weak_topics.sort(key=lambda x: x["exam_frequency"], reverse=True)
+    medium_topics.sort(key=lambda x: x["accuracy"], reverse=True)
+
+    return {
+        "weak_topics": weak_topics,
+        "medium_topics": medium_topics,
+        "strong_topics": strong_topics,
+        "summary": {
+            "total_topics": len(topics),
+            "weak_count": len(weak_topics),
+            "medium_count": len(medium_topics),
+            "strong_count": len(strong_topics)
+        }
+    }
+
+
+@app.post("/api/revision-plan")
+async def create_revision_plan(
+    user_id: int = Form(...),
+    days_available: int = Form(...),
+    hours_per_day: int = Form(...),
+    db: Session = Depends(get_db)
+):
+    """Generate personalized revision plan"""
+    topics = db.query(Topic).filter(Topic.user_id == user_id).all()
+
+    priority_topics = []
+    for topic in topics:
+        classification = classify_topic_gap(
+            topic.correct_answers if topic.correct_answers else 0,
+            topic.quiz_attempts_count if topic.quiz_attempts_count else 0,
+            topic.exam_frequency
+        )
+
+        priority_score = (
+            (1.0 - classification["accuracy_pct"] / 100) *
+            (1 + topic.exam_frequency * 0.2)
+        )
+
+        priority_topics.append({
+            "topic_id": topic.id,
+            "name": topic.name,
+            "subtopics": topic.subtopics,
+            "accuracy": classification["accuracy_pct"],
+            "status": classification["status"],
+            "exam_frequency": topic.exam_frequency,
+            "priority_score": round(priority_score, 2)
+        })
+
+    priority_topics.sort(key=lambda x: x["priority_score"], reverse=True)
+    plan = generate_mock_revision_plan(priority_topics, days_available, hours_per_day)
+
+    revision_plan = RevisionPlan(
+        user_id=user_id,
+        plan_json=plan,
+        days_available=days_available,
+        hours_per_day=hours_per_day,
+        created_at=datetime.now()
+    )
+    db.add(revision_plan)
+    db.commit()
+    db.refresh(revision_plan)
+
+    return {
+        "success": True,
+        "plan": plan,
+        "plan_id": revision_plan.id
+    }
+
+
+@app.get("/api/revision-plan/{user_id}")
+async def get_revision_plan(user_id: int, db: Session = Depends(get_db)):
+    """Get the latest revision plan for a user"""
+    plan = db.query(RevisionPlan).filter(RevisionPlan.user_id == user_id).order_by(
+        RevisionPlan.created_at.desc()
+    ).first()
+
+    if not plan:
+        return {"plan": None}
+
+    return {"plan": plan.plan_json}
+
+
+@app.get("/api/progress/{user_id}")
+async def get_progress(user_id: int, db: Session = Depends(get_db)):
+    """Get progress data for dashboard"""
+    attempts = db.query(QuizAttempt).filter(QuizAttempt.user_id == user_id).order_by(
+        QuizAttempt.attempted_at.asc()
+    ).all()
+
+    topic_progress = {}
+    for attempt in attempts:
+        if attempt.topic_id not in topic_progress:
+            topic_progress[attempt.topic_id] = []
+        topic_progress[attempt.topic_id].append({
+            "attempt_id": attempt.id,
+            "score": attempt.score,
+            "attempted_at": attempt.attempted_at.isoformat()
+        })
+
+    topic_avg_scores = {}
+    for topic_id, scores in topic_progress.items():
+        if scores:
+            topic_avg_scores[topic_id] = sum(s["score"] for s in scores) / len(scores)
+
+    return {
+        "attempts": [
+            {
+                "id": a.id,
+                "topic_id": a.topic_id,
+                "score": a.score,
+                "attempted_at": a.attempted_at.isoformat()
+            } for a in attempts
+        ],
+        "topic_progress": topic_avg_scores
+    }
+
+
+@app.get("/api/explain/{user_id}/{topic_name}")
+async def explain_topic(user_id: int, topic_name: str):
+    """Explain a topic using only the uploaded material"""
+    try:
+        retrieved_blocks = retrieve_topic_context(topic_name, user_id, top_k=4)
+        explanation = build_grounded_explanation(topic_name, retrieved_blocks)
+        return {
+            "success": True,
+            "topic": topic_name,
+            "explanation": explanation,
+            "sources": [
+                {"citation": b["citation"], "content": b["content"]}
+                for b in retrieved_blocks
+            ]
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+    

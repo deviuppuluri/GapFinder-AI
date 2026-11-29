@@ -185,7 +185,153 @@ async def root():
 async def dashboard():
     if os.path.exists("static/index.html"):
         return FileResponse("static/index.html")
-    return HTMLResponse("<h1>Dashboard</h1><p>Frontend static/index.html not found.</p>")
+    if os.path.exists("../frontend/dist/index.html"):
+        return FileResponse("../frontend/dist/index.html")
+    return HTMLResponse("""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>GapFinder AI - Dashboard</title>
+        <style>
+            body { font-family: 'Segoe UI', sans-serif; background: #f4f6fb; margin: 0; color: #222; }
+            header { background: linear-gradient(135deg, #667eea, #764ba2); color: white; padding: 18px 32px; display: flex; justify-content: space-between; align-items: center; }
+            .container { max-width: 1100px; margin: 24px auto; padding: 0 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+            .card { background: white; padding: 22px; border-radius: 12px; box-shadow: 0 4px 16px rgba(0,0,0,0.06); }
+            .full { grid-column: 1 / -1; }
+            h2 { margin-top: 0; color: #4c51bf; font-size: 18px; }
+            .badge { padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; color: white; }
+            .Weak { background: #e53e3e; } .Medium { background: #dd6b20; } .Strong { background: #38a169; }
+            .topic-item { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #eee; }
+            button { background: #667eea; color: white; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+            button:hover { background: #5a67d8; }
+            input, select { padding: 8px; border: 1px solid #ccc; border-radius: 6px; margin-right: 8px; }
+            pre { background: #f8fafc; padding: 12px; border-radius: 8px; white-space: pre-wrap; font-size: 13px; }
+        </style>
+    </head>
+    <body>
+        <header>
+            <div><strong>GapFinder AI</strong> — Diagnostic Study Assistant</div>
+            <div><span id="userName">Demo Student</span> &nbsp;|&nbsp; <a href="/" style="color:white;">Logout</a></div>
+        </header>
+        <div class="container">
+            <div class="card">
+                <h2>1. Upload Study Material (PDF/TXT)</h2>
+                <form id="uploadForm">
+                    <select id="docType"><option value="notes">Notes</option><option value="syllabus">Syllabus</option><option value="past_paper">Past Paper</option></select>
+                    <input type="file" id="docFile" required>
+                    <button type="submit">Upload</button>
+                </form>
+                <div id="docList" style="margin-top:12px;font-size:14px;"></div>
+            </div>
+            <div class="card">
+                <h2>2. Knowledge Gap Report</h2>
+                <div id="gapSummary">Loading report...</div>
+            </div>
+            <div class="card">
+                <h2>3. Topics & Diagnostic Quiz</h2>
+                <div id="topicList">Loading topics...</div>
+            </div>
+            <div class="card">
+                <h2>4. Active Quiz / AI Explanation</h2>
+                <div id="quizBox">Click "Take Quiz" or "Explain" on any topic.</div>
+            </div>
+            <div class="card full">
+                <h2>5. Personalized Revision Plan</h2>
+                Days: <input type="number" id="days" value="7" min="1" max="60" style="width:60px;">
+                Hours/Day: <input type="number" id="hours" value="3" min="1" max="16" style="width:60px;">
+                <button onclick="generatePlan()">Generate Plan</button>
+                <div id="planBox" style="margin-top:14px;"></div>
+            </div>
+        </div>
+        <script>
+            const user = JSON.parse(localStorage.getItem('user') || '{"id":1,"name":"Demo Student"}');
+            document.getElementById('userName').textContent = user.name || 'Demo Student';
+            const uid = user.id || 1;
+
+            async function loadAll() {
+                const [tRes, gRes, dRes, pRes] = await Promise.all([
+                    fetch(`/api/topics/${uid}`), fetch(`/api/gap-report/${uid}`),
+                    fetch(`/api/documents/${uid}`), fetch(`/api/revision-plan/${uid}`)
+                ]);
+                const topics = (await tRes.json()).topics || [];
+                const gap = await gRes.json();
+                const docs = (await dRes.json()).documents || [];
+                const planData = await pRes.json();
+
+                document.getElementById('docList').innerHTML = docs.map(d => `<div>• ${d.filename} (${d.doc_type})</div>`).join('') || 'No documents uploaded yet.';
+                document.getElementById('gapSummary').innerHTML = `
+                    <p><strong>Total Topics:</strong> ${gap.summary?.total_topics || 0} |
+                    <span class="badge Weak">Weak: ${gap.summary?.weak_count || 0}</span>
+                    <span class="badge Medium">Medium: ${gap.summary?.medium_count || 0}</span>
+                    <span class="badge Strong">Strong: ${gap.summary?.strong_count || 0}</span></p>
+                    ${(gap.weak_topics || []).map(t => `<div>• <strong>${t.name}</strong> (${t.accuracy}% accuracy)</div>`).join('')}
+                `;
+                document.getElementById('topicList').innerHTML = topics.map(t => `
+                    <div class="topic-item">
+                        <div><strong>${t.name}</strong> <span class="badge ${t.status}">${t.status}</span></div>
+                        <div>
+                            <button onclick="startQuiz(${t.id}, '${t.name}')">Quiz</button>
+                            <button onclick="explainTopic('${t.name}')" style="background:#38a169;">Explain</button>
+                        </div>
+                    </div>
+                `).join('') || 'No topics found.';
+                if (planData.plan) document.getElementById('planBox').innerHTML = `<pre>${JSON.stringify(planData.plan, null, 2)}</pre>`;
+            }
+
+            document.getElementById('uploadForm').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const fd = new FormData();
+                fd.append('user_id', uid);
+                fd.append('doc_type', document.getElementById('docType').value);
+                fd.append('file', document.getElementById('docFile').files[0]);
+                const res = await fetch('/api/documents', { method: 'POST', body: fd });
+                if (res.ok) { alert('Uploaded!'); loadAll(); }
+            });
+
+            async function startQuiz(topicId, name) {
+                const res = await fetch(`/api/quiz/${uid}/${topicId}`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({}) });
+                const data = await res.json();
+                const q = (data.quiz?.questions || [])[0] || {};
+                document.getElementById('quizBox').innerHTML = `
+                    <p><strong>${name}:</strong> ${q.question || JSON.stringify(data.quiz)}</p>
+                    <input id="ansInput" placeholder="Enter your answer (e.g. A)">
+                    <button onclick="submitQuiz(${topicId})">Submit Answer</button>
+                `;
+            }
+
+            async function submitQuiz(topicId) {
+                const answer = document.getElementById('ansInput').value;
+                const res = await fetch(`/api/quiz/${uid}/${topicId}`, {
+                    method: 'POST', headers: {'Content-Type':'application/json'},
+                    body: JSON.stringify({ answers: { answer } })
+                });
+                const data = await res.json();
+                document.getElementById('quizBox').innerHTML += `<pre>${JSON.stringify(data.evaluation, null, 2)}</pre>`;
+                loadAll();
+            }
+
+            async function explainTopic(name) {
+                document.getElementById('quizBox').innerHTML = 'Generating explanation...';
+                const res = await fetch(`/api/explain/${uid}/${encodeURIComponent(name)}`);
+                const data = await res.json();
+                document.getElementById('quizBox').innerHTML = `<pre>${data.explanation}</pre>`;
+            }
+
+            async function generatePlan() {
+                const fd = new FormData();
+                fd.append('user_id', uid);
+                fd.append('days_available', document.getElementById('days').value);
+                fd.append('hours_per_day', document.getElementById('hours').value);
+                const res = await fetch('/api/revision-plan', { method: 'POST', body: fd });
+                const data = await res.json();
+                document.getElementById('planBox').innerHTML = `<pre>${JSON.stringify(data.plan, null, 2)}</pre>`;
+            }
+
+            loadAll();
+        </script>
+    </body>
+    </html>
+    """)
 
 
 @app.post("/api/login")
